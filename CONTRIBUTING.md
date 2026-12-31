@@ -82,7 +82,7 @@ Use Conventional Commits: `<type>(<scope>): <summary>`, with the scope optional.
 
 ### Local VSIX builds
 
-Local VSIX builds are for testing. The audited fixed-version `vsce` packaging command and install command live in the README: [Install from a GitHub release or local VSIX](./README.md#install-from-a-github-release-or-local-vsix) (English) and [从 GitHub 发行版或本地 VSIX 安装](./README.zh-CN.md#从-github-发行版或本地-vsix-安装) (Chinese). This guide intentionally does not duplicate the packaging command. `vsce package` runs `vscode:prepublish` (`npm run build`). The VSIX is written to the repository root, where `.gitignore` (`*.vsix`) keeps it out of version control; never attach it to commits. Marketplace publishing is restricted to maintainers and uses a short-lived PAT provided through `vsce login` or `VSCE_PAT`; never commit or print tokens.
+Local VSIX builds are for testing. The audited fixed-version `vsce` packaging command and install command live in the README: [Install from a GitHub release or local VSIX](./README.md#install-from-vsix) (English) and [从 GitHub 发行版或本地 VSIX 安装](./README.zh-CN.md#从-vsix-安装) (Chinese). This guide intentionally does not duplicate the packaging command. `vsce package` runs `vscode:prepublish` (`npm run build`). The VSIX is written to the repository root, where `.gitignore` (`*.vsix`) keeps it out of version control; never attach it to commits. Marketplace publishing is restricted to maintainers and uses a short-lived PAT provided through `vsce login` or `VSCE_PAT`; never commit or print tokens.
 
 ### License and contributions
 
@@ -168,7 +168,7 @@ VSCODE_TEST_EXECUTABLE=<Code.exe 的完整路径> npm run test:integration
 
 ### 本地 VSIX 构建
 
-本地 VSIX 仅用于测试。经审计的固定版本 `vsce` 打包命令与安装命令位于 README：[从 GitHub 发行版或本地 VSIX 安装](./README.zh-CN.md#从-github-发行版或本地-vsix-安装)（中文）与 [Install from a GitHub release or local VSIX](./README.md#install-from-a-github-release-or-local-vsix)（英文）。本指南刻意不重复打包命令。`vsce package` 会运行 `vscode:prepublish`（`npm run build`）。VSIX 会写到仓库根目录，由 `.gitignore`（`*.vsix`）排除在版本控制之外；绝不要把它附加到提交中。Marketplace 发布仅限维护者，通过 `vsce login` 或 `VSCE_PAT` 提供短期 PAT；绝不要提交或打印令牌。
+本地 VSIX 仅用于测试。经审计的固定版本 `vsce` 打包命令与安装命令位于 README：[从 GitHub 发行版或本地 VSIX 安装](./README.zh-CN.md#从-vsix-安装)（中文）与 [Install from a GitHub release or local VSIX](./README.md#install-from-vsix)（英文）。本指南刻意不重复打包命令。`vsce package` 会运行 `vscode:prepublish`（`npm run build`）。VSIX 会写到仓库根目录，由 `.gitignore`（`*.vsix`）排除在版本控制之外；绝不要把它附加到提交中。Marketplace 发布仅限维护者，通过 `vsce login` 或 `VSCE_PAT` 提供短期 PAT；绝不要提交或打印令牌。
 
 ### 许可证与贡献
 
