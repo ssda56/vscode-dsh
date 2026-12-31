@@ -1,0 +1,20 @@
+{
+  "ext.displayName": "DSH for VS Code",
+  "ext.description": "Native VS Code integration for DeepSeek Harness (DSH) via Agent Client Protocol (ACP v1).",
+  "viewContainer.title": "DSH",
+  "view.chat.name": "DSH Chat",
+  "cmd.moveChatRight": "Move Chat Right and Show Explorer",
+  "cmd.openInEditorTab": "Open Chat to the Right",
+  "cmd.addSelectionToChat": "Add Selection to DSH Chat",
+  "cmd.restartRuntime": "Restart DSH Runtime",
+  "cmd.addTerminalFailureToChat": "Add Latest Terminal Failure to DSH Chat",
+  "config.title": "DSH for VS Code",
+  "config.executablePath": "User-level absolute path to dsh.exe or the installed @deepseek-ai/dsh/lib/bin.js. Leave empty to detect.",
+  "config.nodePath": "Optional absolute path to a trusted node.exe outside the workspace for the npm CLI. Empty uses PATH. Restart DSH to apply.",
+  "config.acpPatchPath": "Optional absolute path to a trusted ACP YAML overlay outside the workspace. DSH --patch can load executable plugins that run with your user permissions and may access DSH credentials and the network. Use only trusted files. Leave empty for defaults. Restart DSH to apply.",
+  "config.openInRightByDefault": "Open DSH in the right editor group when the DSH sidebar view is activated. Defaults to on. Turn off to use the sidebar.",
+  "config.language": "Display language for the DSH panel (auto follows VS Code).",
+  "config.initTimeoutMs": "Timeout in milliseconds for DSH ACP initialize handshake (recommended >= 45000 on Windows).",
+  "config.terminalContext.enabled": "Capture failed terminal command summaries from Shell Integration executions for explicit attachment. Off by default. This reads terminal output only after you enable it; it never reads the clipboard or sends anything automatically. Output is redacted on a best-effort basis, not guaranteed to contain no secrets.",
+  "trust.description": "Restricted Mode disables runtime, installation and selection access."
+}

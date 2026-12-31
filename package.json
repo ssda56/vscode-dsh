@@ -1,0 +1,217 @@
+{
+  "name": "vscode-dsh",
+  "displayName": "DSH for VS Code",
+  "description": "Native VS Code chat and coding-agent integration for DeepSeek Harness (DSH) via the Agent Client Protocol (ACP v1).",
+  "version": "0.1.1",
+  "publisher": "vscode-dsh",
+  "license": "MIT",
+  "icon": "media/icon.png",
+  "homepage": "https://github.com/ssda56/vscode-dsh#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ssda56/vscode-dsh.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ssda56/vscode-dsh/issues"
+  },
+  "engines": {
+    "vscode": "^1.93.0"
+  },
+  "categories": [
+    "AI",
+    "Chat",
+    "Programming Languages"
+  ],
+  "keywords": [
+    "deepseek",
+    "deepseek-harness",
+    "dsh",
+    "agent-client-protocol",
+    "acp",
+    "coding-agent",
+    "ai",
+    "chat",
+    "windows"
+  ],
+  "galleryBanner": {
+    "color": "#0B1220",
+    "theme": "dark"
+  },
+  "activationEvents": [
+    "onView:vscode-dsh.chatView"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "vscode-dsh",
+          "title": "%viewContainer.title%",
+          "icon": "media/dsh-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "vscode-dsh": [
+        {
+          "type": "webview",
+          "id": "vscode-dsh.chatView",
+          "name": "%view.chat.name%"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "vscode-dsh.openInEditorTab",
+        "title": "%cmd.openInEditorTab%",
+        "category": "DSH",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "vscode-dsh.moveChatRight",
+        "title": "%cmd.moveChatRight%",
+        "category": "DSH",
+        "icon": "$(layout-sidebar-right)"
+      },
+      {
+        "command": "vscode-dsh.addSelectionToChat",
+        "title": "%cmd.addSelectionToChat%",
+        "category": "DSH"
+      },
+      {
+        "command": "vscode-dsh.restartRuntime",
+        "title": "%cmd.restartRuntime%",
+        "category": "DSH"
+      },
+      {
+        "command": "vscode-dsh.addTerminalFailureToChat",
+        "title": "%cmd.addTerminalFailureToChat%",
+        "category": "DSH"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "vscode-dsh.openInEditorTab",
+          "when": "activeWebviewPanelId != vscode-dsh.editorTab",
+          "group": "navigation@10"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "vscode-dsh.moveChatRight",
+          "when": "view == vscode-dsh.chatView",
+          "group": "navigation@2"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "vscode-dsh.addSelectionToChat",
+          "when": "editorHasSelection",
+          "group": "navigation@99"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "%config.title%",
+      "properties": {
+        "dsh.executablePath": {
+          "type": "string",
+          "default": "",
+          "description": "%config.executablePath%",
+          "scope": "machine"
+        },
+        "dsh.nodePath": {
+          "type": "string",
+          "default": "",
+          "description": "%config.nodePath%",
+          "scope": "machine"
+        },
+        "dsh.acpPatchPath": {
+          "type": "string",
+          "default": "",
+          "description": "%config.acpPatchPath%",
+          "scope": "machine"
+        },
+        "dsh.openInRightByDefault": {
+          "type": "boolean",
+          "default": true,
+          "description": "%config.openInRightByDefault%"
+        },
+        "dsh.language": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "en",
+            "zh-CN"
+          ],
+          "default": "auto",
+          "description": "%config.language%"
+        },
+        "dsh.initTimeoutMs": {
+          "type": "number",
+          "default": 45000,
+          "minimum": 45000,
+          "description": "%config.initTimeoutMs%",
+          "maximum": 300000
+        },
+        "dsh.terminalContext.enabled": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "%config.terminalContext.enabled%"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "npm run build:extension && npm run build:webview",
+    "build:extension": "node esbuild.config.mjs",
+    "build:webview": "vite build",
+    "watch:extension": "node esbuild.config.mjs --watch",
+    "dev:webview": "vite",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.webview.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:live": "vitest run test/p1Live.test.ts --testTimeout=300000",
+    "test:integration": "npm run build && node test/integration/build.mjs && node test/integration/run.mjs",
+    "test:integration:download": "node test/integration/download.mjs",
+    "vscode:prepublish": "npm run build"
+  },
+  "devDependencies": {
+    "@agentclientprotocol/sdk": "1.4.0",
+    "@types/node": "^22.10.0",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@types/semver": "7.8.0",
+    "@types/vscode": "1.93.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "@vscode/test-electron": "^4.0.0",
+    "autoprefixer": "^10.4.20",
+    "esbuild": "^0.28.2",
+    "postcss": "^8.4.49",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "semver": "7.8.6",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.7.2",
+    "vite": "^6.4.6",
+    "vitest": "^5.1.2"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "%trust.description%",
+      "restrictedConfigurations": [
+        "dsh.executablePath",
+        "dsh.nodePath",
+        "dsh.acpPatchPath"
+      ]
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
+  }
+}

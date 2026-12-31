@@ -1,0 +1,12 @@
+**
+!dist/extension.js
+!dist/webview/assets/*.js
+!dist/webview/assets/*.css
+!media/dsh-icon.svg
+!media/icon.png
+!CHANGELOG.md
+!SECURITY.md
+!package.json
+!package.nls*.json
+!README*.md
+!LICENSE

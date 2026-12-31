@@ -1,0 +1,8 @@
+# DSH 0.4 ACP: installed pi-ai catalog, not Desktop subscription login.
+# Providers replaces this entry’s dictionary. Merge with any existing entries before use.
+- id: llm-pi-ai
+  config:
+    providers:
+      deepseek: {}
+      minimax-cn: {}
+      kimi-coding: {}

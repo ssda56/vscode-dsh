@@ -1,0 +1,20 @@
+{
+  "ext.displayName": "DSH for VS Code",
+  "ext.description": "通过 Agent Client Protocol (ACP v1) 原生接入 DeepSeek Harness (DSH) 的 VS Code 扩展。",
+  "viewContainer.title": "DSH",
+  "view.chat.name": "DSH 对话",
+  "cmd.moveChatRight": "将对话移到右侧并显示资源管理器",
+  "cmd.openInEditorTab": "在右侧打开对话",
+  "cmd.addSelectionToChat": "添加选中代码到 DSH 对话",
+  "cmd.restartRuntime": "重启 DSH 运行时",
+  "cmd.addTerminalFailureToChat": "添加最近终端报错到 DSH 对话",
+  "config.title": "DSH for VS Code",
+  "config.executablePath": "用户级绝对路径：dsh.exe 或已安装的 @deepseek-ai/dsh/lib/bin.js。留空自动探测。",
+  "config.nodePath": "可选：工作区外可信 node.exe 的绝对路径，供 npm 版 CLI 使用。留空使用 PATH，重启 DSH 生效。",
+  "config.acpPatchPath": "可选：工作区外可信 ACP YAML 补丁的绝对路径。DSH --patch 可加载可执行插件；插件以当前用户权限运行，可能访问 DSH 凭据与网络。仅使用可信文件。留空使用默认配置，重启 DSH 生效。",
+  "config.openInRightByDefault": "激活 DSH 侧栏视图时改为在右侧编辑器组打开并显示对话。默认开启；关闭后恢复侧边栏显示。",
+  "config.language": "DSH 面板显示语言（auto 自动跟随 VS Code）。",
+  "config.initTimeoutMs": "DSH ACP initialize 握手超时时间（毫秒，Windows 建议 >= 45000）。",
+  "config.terminalContext.enabled": "从 Shell Integration 执行中采集失败终端命令摘要，供你显式附加。默认关闭。启用后才会读取终端输出，绝不读取剪贴板或自动发送；输出仅尽力脱敏，不保证不含机密。",
+  "trust.description": "受限模式不启动或安装 DSH，也不读取编辑器选区。"
+}
