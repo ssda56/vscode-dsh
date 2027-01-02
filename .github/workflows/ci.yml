@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: '24'
+  VSCE_VERSION: '3.6.2'
+
+jobs:
+  verify:
+    name: Typecheck, Test & Package (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run unit & component tests
+        run: npm test
+
+      - name: Package dry-run VSIX (runs vscode:prepublish build once)
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $vsixPath = Join-Path $env:RUNNER_TEMP "vscode-dsh-$version.vsix"
+          $shaPath = "$vsixPath.sha256"
+
+          npx --yes "@vscode/vsce@$env:VSCE_VERSION" package `
+            --no-dependencies `
+            --no-rewrite-relative-links `
+            --out "$vsixPath"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & ./scripts/verify-vsix.ps1 -VsixPath $vsixPath -ExpectedVersion $version -Sha256Path $shaPath
+
+          "VSIX_PATH=$vsixPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SHA_PATH=$shaPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Upload dry-run VSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vscode-dsh-${{ env.APP_VERSION }}-ci
+          path: |
+            ${{ env.VSIX_PATH }}
+            ${{ env.SHA_PATH }}
+          retention-days: 7
+          if-no-files-found: error

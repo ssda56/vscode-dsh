@@ -1,0 +1,189 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      publish_marketplace:
+        description: 'Publish to VS Code Marketplace (requires VSCE_PAT secret and a stable v* tag)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: '24'
+  VSCE_VERSION: '3.6.2'
+
+jobs:
+  build-and-package:
+    name: Verify & Package VSIX
+    runs-on: windows-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      vsix_name: ${{ steps.meta.outputs.vsix_name }}
+      sha_name: ${{ steps.meta.outputs.sha_name }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve and validate version
+        id: meta
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if (-not $version) { throw 'package.json is missing a valid version.' }
+
+          $tag = "v$version"
+          if ($env:GITHUB_REF -like 'refs/tags/*') {
+            $refTag = $env:GITHUB_REF -replace '^refs/tags/', ''
+            if ($refTag -ne $tag) {
+              throw "Git tag ($refTag) does not match package.json version ($tag)."
+            }
+          }
+
+          $isPrerelease = ($version -match '-').ToString().ToLowerInvariant()
+          $vsixName = "vscode-dsh-$version.vsix"
+          $shaName = "$vsixName.sha256"
+
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "is_prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "vsix_name=$vsixName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "sha_name=$shaName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run unit & component tests
+        run: npm test
+
+      - name: Package and verify VSIX (runs vscode:prepublish build once)
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+          VSIX_NAME: ${{ steps.meta.outputs.vsix_name }}
+          SHA_NAME: ${{ steps.meta.outputs.sha_name }}
+        run: |
+          $version = $env:APP_VERSION
+          $vsixName = $env:VSIX_NAME
+          $shaName = $env:SHA_NAME
+          $vsixPath = Join-Path $env:RUNNER_TEMP $vsixName
+          $shaPath = Join-Path $env:RUNNER_TEMP $shaName
+
+          npx --yes "@vscode/vsce@$env:VSCE_VERSION" package `
+            --no-dependencies `
+            --no-rewrite-relative-links `
+            --out "$vsixPath"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & ./scripts/verify-vsix.ps1 -VsixPath $vsixPath -ExpectedVersion $version -Sha256Path $shaPath
+
+          "VSIX_PATH=$vsixPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SHA_PATH=$shaPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Upload release bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle
+          path: |
+            ${{ env.VSIX_PATH }}
+            ${{ env.SHA_PATH }}
+          retention-days: 30
+          if-no-files-found: error
+
+  github-release:
+    name: Create GitHub Release
+    needs: build-and-package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified release bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: release-bundle
+          path: ${{ runner.temp }}/release
+
+      - name: Create or update GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.build-and-package.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.build-and-package.outputs.is_prerelease }}
+          VSIX_NAME: ${{ needs.build-and-package.outputs.vsix_name }}
+          SHA_NAME: ${{ needs.build-and-package.outputs.sha_name }}
+        run: |
+          $vsixPath = Join-Path $env:RUNNER_TEMP "release/$env:VSIX_NAME"
+          $shaPath = Join-Path $env:RUNNER_TEMP "release/$env:SHA_NAME"
+
+          gh release view "$env:RELEASE_TAG" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload "$env:RELEASE_TAG" "$vsixPath" "$shaPath" --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            $ghArgs = @(
+              'release', 'create', "$env:RELEASE_TAG",
+              "$vsixPath", "$shaPath",
+              '--title', "$env:RELEASE_TAG",
+              '--generate-notes',
+              '--verify-tag'
+            )
+            if ($env:IS_PRERELEASE -eq 'true') {
+              $ghArgs += '--prerelease'
+            }
+            & gh @ghArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+  publish-marketplace:
+    name: Publish to VS Code Marketplace
+    needs: [build-and-package, github-release]
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') &&
+      needs.build-and-package.outputs.is_prerelease == 'false' &&
+      (github.event_name == 'push' || inputs.publish_marketplace == true)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download verified release bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: release-bundle
+          path: ${{ runner.temp }}/release
+
+      - name: Publish VSIX via vsce (when VSCE_PAT is configured)
+        shell: pwsh
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+          VSIX_NAME: ${{ needs.build-and-package.outputs.vsix_name }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:VSCE_PAT)) {
+            Write-Host '::notice::VSCE_PAT secret is not configured; skipping VS Code Marketplace publish.'
+            exit 0
+          }
+          $vsixPath = Join-Path $env:RUNNER_TEMP "release/$env:VSIX_NAME"
+          npx --yes "@vscode/vsce@$env:VSCE_VERSION" publish --packagePath "$vsixPath"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
