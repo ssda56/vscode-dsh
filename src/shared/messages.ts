@@ -373,109 +373,134 @@ export function isCheckpointTurnId(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value);
 }
 
+function hasEnvRevision(value: object): boolean {
+  return 'envRevision' in value && isCounter(value.envRevision);
+}
+
+function isEnvAction(value: object): boolean {
+  return hasOnlyKeys(value, ['type', 'envRevision']) && hasEnvRevision(value);
+}
+
+function hasDraftEpoch(value: object): boolean {
+  return 'draftEpoch' in value && isCounter(value.draftEpoch);
+}
+
+function hasOperationId(value: object): boolean {
+  return 'operationId' in value && isIdentifier(value.operationId);
+}
+
+function isContextEdit(value: object): boolean {
+  return hasOnlyKeys(value, ['type', 'draftEpoch', 'draftRevision']) &&
+    hasDraftEpoch(value) && 'draftRevision' in value && isCounter(value.draftRevision);
+}
+
+function isCheckpointFileAction(value: object): boolean {
+  return hasOnlyKeys(value, ['type', 'turnId', 'fileId', 'operationId', 'revision']) &&
+    'turnId' in value && isCheckpointTurnId(value.turnId) &&
+    'fileId' in value && isIdentifier(value.fileId) &&
+    hasOperationId(value) && 'revision' in value && isCounter(value.revision);
+}
+
+function isCheckpointTurnAction(value: object): boolean {
+  return hasOnlyKeys(value, ['type', 'turnId', 'operationId', 'revision']) &&
+    'turnId' in value && isCheckpointTurnId(value.turnId) &&
+    hasOperationId(value) && 'revision' in value && isCounter(value.revision);
+}
+
+function isClearAction(value: object): boolean {
+  return hasOnlyKeys(value, ['type', 'operationId']) && hasOperationId(value);
+}
+
+// Keep each intent's key policy explicit: not all messages reject extra fields.
+const webviewValidators: Record<WebviewToExtMessage['type'], (value: object) => boolean> = {
+  'webview/ready': () => true,
+  'view/openInEditorTab': () => true,
+  'env/openOutput': () => true,
+  'env/settings': () => true,
+  'env/resolveRestriction': isEnvAction,
+  'env/refreshModels': isEnvAction,
+  'env/installDsh': hasEnvRevision,
+  'env/recheck': hasEnvRevision,
+
+  'draft/update': value =>
+    'text' in value && typeof value.text === 'string' && value.text.length <= 65536 &&
+    'editId' in value && isIdentifier(value.editId) &&
+    'clientId' in value && isIdentifier(value.clientId) &&
+    hasDraftEpoch(value) && 'sequence' in value && isCounter(value.sequence),
+  'draft/removeChip': value => 'id' in value && isIdentifier(value.id) && hasDraftEpoch(value),
+
+  'session/create': hasOperationId,
+  'session/new': hasOperationId,
+  'session/resume': value => hasOperationId(value) &&
+    (!('sessionId' in value) || value.sessionId === undefined || isSessionId(value.sessionId)),
+  'session/setConfig': value =>
+    hasOnlyKeys(value, ['type', 'operationId', 'sessionId', 'configRevision', 'configId', 'value']) &&
+    'sessionId' in value && isSessionId(value.sessionId) &&
+    'configRevision' in value && isCounter(value.configRevision) &&
+    hasOperationId(value) && 'configId' in value && isIdentifier(value.configId) &&
+    'value' in value && (typeof value.value === 'boolean' ||
+      (typeof value.value === 'string' && value.value.length <= 4096)),
+  // Webview never supplies prompt text: the host reads its authoritative draft.
+  'session/prompt': value => hasOperationId(value) && hasDraftEpoch(value) &&
+    !('text' in value) && !('prompt' in value),
+  'session/cancel': value =>
+    'turnId' in value && isIdentifier(value.turnId) && hasOptionalId(value, 'operationId'),
+
+  'context/openLocation': value =>
+    hasOnlyKeys(value, ['type', 'itemId', 'index', 'version']) && 'itemId' in value && isIdentifier(value.itemId) &&
+    'version' in value && isCounter(value.version) && 'index' in value && isCounter(value.index),
+  'context/referenceFile': isContextEdit,
+  'context/addSelection': isContextEdit,
+  'context/addTerminalFailure': value => {
+    // Strict 2-key intent: host resolves its own latest terminal failure; views inject nothing.
+    const keys = Object.keys(value);
+    return keys.length === 2 && keys.every(key => key === 'type' || key === 'draftEpoch') && hasDraftEpoch(value);
+  },
+  'approval/decide': value => {
+    // Strict allowlist of keys: never accept path, command, optionId or toolCallId from views.
+    const keys = Object.keys(value);
+    return keys.length === 4 &&
+      keys.every(key => key === 'type' || key === 'requestId' || key === 'turnId' || key === 'decision') &&
+      'requestId' in value && isIdentifier(value.requestId) &&
+      'turnId' in value && isIdentifier(value.turnId) &&
+      'decision' in value && (value.decision === 'allow_once' || value.decision === 'reject_once');
+  },
+
+  'diff/open': value => hasOnlyKeys(value, ['type', 'turnId', 'fileId', 'revision']) &&
+    'turnId' in value && isCheckpointTurnId(value.turnId) &&
+    'fileId' in value && isIdentifier(value.fileId) &&
+    'revision' in value && isCounter(value.revision),
+  'checkpoint/revertFile': isCheckpointFileAction,
+  'checkpoint/reviewFile': isCheckpointFileAction,
+  'checkpoint/keepFile': isCheckpointFileAction,
+  'checkpoint/revertTurn': isCheckpointTurnAction,
+  'checkpoint/acceptTurn': isCheckpointTurnAction,
+  'checkpoint/recoverTurn': isCheckpointTurnAction,
+  'checkpoint/clear': value => hasOnlyKeys(value, ['type', 'turnId', 'operationId', 'revision']) &&
+    hasOperationId(value) && (!('turnId' in value) || value.turnId === undefined || isCheckpointTurnId(value.turnId)) &&
+    'revision' in value && isCounter(value.revision),
+
+  'session/list': value => hasOnlyKeys(value, ['type', 'operationId', 'cursor']) &&
+    hasOperationId(value) && (!('cursor' in value) || isOpaqueCursor(value.cursor)),
+  'session/switch': value => hasOnlyKeys(value, ['type', 'operationId', 'sessionId']) &&
+    hasOperationId(value) && 'sessionId' in value && isSessionId(value.sessionId),
+  'session/rename': value => hasOnlyKeys(value, ['type', 'operationId', 'sessionId', 'title']) &&
+    hasOperationId(value) && 'sessionId' in value && isSessionId(value.sessionId) &&
+    'title' in value && typeof value.title === 'string' && value.title.length <= 200 &&
+    !/[\u0000-\u001f\u007f]/.test(value.title),
+  'session/pin': value => hasOnlyKeys(value, ['type', 'operationId', 'sessionId', 'pinned']) &&
+    hasOperationId(value) && 'sessionId' in value && isSessionId(value.sessionId) &&
+    'pinned' in value && typeof value.pinned === 'boolean',
+  'history/clear': isClearAction,
+  'checkpoint/clearAccepted': isClearAction,
+};
+
+function isWebviewMessageType(type: unknown): type is WebviewToExtMessage['type'] {
+  return typeof type === 'string' && Object.hasOwn(webviewValidators, type);
+}
+
 export function isWebviewMessage(value: unknown): value is WebviewToExtMessage {
   if (!value || typeof value !== 'object' || !('type' in value)) return false;
-  switch (value.type) {
-    case 'webview/ready': case 'view/openInEditorTab': case 'env/openOutput': case 'env/settings':
-      return true;
-    case 'env/resolveRestriction': case 'env/refreshModels':
-      return hasOnlyKeys(value, ['type', 'envRevision']) && 'envRevision' in value && isCounter(value.envRevision);
-    case 'env/installDsh': case 'env/recheck':
-      return 'envRevision' in value && isCounter(value.envRevision);
-    case 'draft/update':
-      return 'text' in value && typeof value.text === 'string' && value.text.length <= 65536 &&
-        'editId' in value && isIdentifier(value.editId) &&
-        'clientId' in value && isIdentifier(value.clientId) &&
-        'draftEpoch' in value && isCounter(value.draftEpoch) &&
-        'sequence' in value && isCounter(value.sequence);
-    case 'draft/removeChip':
-      return 'id' in value && isIdentifier(value.id) &&
-        'draftEpoch' in value && isCounter(value.draftEpoch);
-    case 'session/create': case 'session/new':
-      return 'operationId' in value && isIdentifier(value.operationId);
-    case 'session/resume':
-      return 'operationId' in value && isIdentifier(value.operationId) &&
-        (!('sessionId' in value) || value.sessionId === undefined || isSessionId(value.sessionId));
-    case 'session/setConfig':
-      return hasOnlyKeys(value, ['type', 'operationId', 'sessionId', 'configRevision', 'configId', 'value']) &&
-        'sessionId' in value && isSessionId(value.sessionId) &&
-        'configRevision' in value && isCounter(value.configRevision) &&
-        'operationId' in value && isIdentifier(value.operationId) &&
-        'configId' in value && isIdentifier(value.configId) &&
-        'value' in value && (typeof value.value === 'boolean' ||
-          (typeof value.value === 'string' && value.value.length <= 4096));
-    case 'session/prompt':
-      // Webview never supplies prompt text: the host reads its authoritative draft.
-      return 'operationId' in value && isIdentifier(value.operationId) &&
-        'draftEpoch' in value && isCounter(value.draftEpoch) &&
-        !('text' in value) && !('prompt' in value);
-    case 'session/cancel':
-      return 'turnId' in value && isIdentifier(value.turnId) && hasOptionalId(value, 'operationId');
-    case 'context/openLocation':
-      return hasOnlyKeys(value, ['type', 'itemId', 'index', 'version']) && 'itemId' in value && isIdentifier(value.itemId) &&
-        'version' in value && isCounter(value.version) && 'index' in value && isCounter(value.index);
-    case 'context/referenceFile': case 'context/addSelection':
-      return hasOnlyKeys(value, ['type', 'draftEpoch', 'draftRevision']) &&
-        'draftEpoch' in value && isCounter(value.draftEpoch) && 'draftRevision' in value && isCounter(value.draftRevision);
-    case 'context/addTerminalFailure': {
-      // Strict 2-key intent: host resolves its own latest terminal failure; views inject nothing.
-      const keys = Object.keys(value);
-      return keys.length === 2 &&
-        keys.every(key => key === 'type' || key === 'draftEpoch') &&
-        'draftEpoch' in value && isCounter(value.draftEpoch);
-    }
-    case 'approval/decide': {
-      // Strict allowlist of keys: never accept path, command, optionId or toolCallId from views.
-      const keys = Object.keys(value);
-      return keys.length === 4 &&
-        keys.every(key => key === 'type' || key === 'requestId' || key === 'turnId' || key === 'decision') &&
-        'requestId' in value && isIdentifier(value.requestId) &&
-        'turnId' in value && isIdentifier(value.turnId) &&
-        'decision' in value && (value.decision === 'allow_once' || value.decision === 'reject_once');
-    }
-    case 'diff/open':
-      return hasOnlyKeys(value, ['type', 'turnId', 'fileId', 'revision']) &&
-        'turnId' in value && isCheckpointTurnId(value.turnId) &&
-        'fileId' in value && isIdentifier(value.fileId) &&
-        'revision' in value && isCounter(value.revision);
-    case 'checkpoint/revertFile': case 'checkpoint/reviewFile': case 'checkpoint/keepFile':
-      return hasOnlyKeys(value, ['type', 'turnId', 'fileId', 'operationId', 'revision']) &&
-        'turnId' in value && isCheckpointTurnId(value.turnId) &&
-        'fileId' in value && isIdentifier(value.fileId) &&
-        'operationId' in value && isIdentifier(value.operationId) &&
-        'revision' in value && isCounter(value.revision);
-    case 'checkpoint/revertTurn': case 'checkpoint/acceptTurn': case 'checkpoint/recoverTurn':
-      return hasOnlyKeys(value, ['type', 'turnId', 'operationId', 'revision']) &&
-        'turnId' in value && isCheckpointTurnId(value.turnId) &&
-        'operationId' in value && isIdentifier(value.operationId) &&
-        'revision' in value && isCounter(value.revision);
-    case 'checkpoint/clear':
-      return hasOnlyKeys(value, ['type', 'turnId', 'operationId', 'revision']) &&
-        'operationId' in value && isIdentifier(value.operationId) &&
-        (!('turnId' in value) || value.turnId === undefined || isCheckpointTurnId(value.turnId)) &&
-        'revision' in value && isCounter(value.revision);
-    case 'session/list':
-      return hasOnlyKeys(value, ['type', 'operationId', 'cursor']) &&
-        'operationId' in value && isIdentifier(value.operationId) &&
-        (!('cursor' in value) || isOpaqueCursor(value.cursor));
-    case 'session/switch':
-      return hasOnlyKeys(value, ['type', 'operationId', 'sessionId']) &&
-        'operationId' in value && isIdentifier(value.operationId) &&
-        'sessionId' in value && isSessionId(value.sessionId);
-    case 'session/rename':
-      return hasOnlyKeys(value, ['type', 'operationId', 'sessionId', 'title']) &&
-        'operationId' in value && isIdentifier(value.operationId) &&
-        'sessionId' in value && isSessionId(value.sessionId) &&
-        'title' in value && typeof value.title === 'string' && value.title.length <= 200 &&
-        !/[\u0000-\u001f\u007f]/.test(value.title);
-    case 'session/pin':
-      return hasOnlyKeys(value, ['type', 'operationId', 'sessionId', 'pinned']) &&
-        'operationId' in value && isIdentifier(value.operationId) &&
-        'sessionId' in value && isSessionId(value.sessionId) &&
-        'pinned' in value && typeof value.pinned === 'boolean';
-    case 'history/clear': case 'checkpoint/clearAccepted':
-      return hasOnlyKeys(value, ['type', 'operationId']) &&
-        'operationId' in value && isIdentifier(value.operationId);
-    default: return false;
-  }
+  const type = value.type;
+  return isWebviewMessageType(type) && webviewValidators[type](value);
 }

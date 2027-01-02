@@ -11,7 +11,8 @@ import { isCheckpointTurnId } from '../../../shared/messages.js';
 import type { CheckpointReviewView, Locale } from '../../../shared/messages.js';
 import { redactedErrorSummary } from '../../session/errors.js';
 import type {
-  CheckpointCommitMeta, ReviewCoordinatorHost,
+  CheckpointClearDriverView, CheckpointCommitMeta, CheckpointCoordinatorState,
+  CheckpointOperationToken, ReviewCoordinatorHost,
 } from './host.js';
 import {
   advanceReviewQueue as advanceReviewQueueProjection,
@@ -33,6 +34,16 @@ export interface CheckpointClearIntent {
   turnId?: string;
   operationId?: string;
   revision?: number;
+}
+
+interface ClearOperation {
+  readonly token: CheckpointOperationToken;
+  readonly operationId: string;
+  /** Only caller-supplied IDs are echoed on unchanged receipts. */
+  readonly requestedOp: string | undefined;
+  readonly driver: CheckpointClearDriverView;
+  /** Absent only for global cleanup of accepted snapshots. */
+  readonly target: { turnId: string; view: CheckpointReviewView } | undefined;
 }
 
 /**
@@ -154,122 +165,163 @@ export class ReviewCoordinator {
    * local-I/O ticket for its whole duration.
    */
   async clearCheckpoint(input?: CheckpointClearIntent): Promise<void> {
-    const record: Record<string, unknown> = isPlainRecord(input) ? input : {};
-    if (!onlyAllowedKeys(record, ['type', 'turnId', 'operationId', 'revision'])) {
-      this.host.receipt(); return;
-    }
-    if (record.type !== undefined && record.type !== 'checkpoint/clear') { this.host.receipt(); return; }
-    if (record.turnId !== undefined && !isCheckpointTurnId(record.turnId)) {
-      this.receipt(isOperationId(record.operationId) ? record.operationId : undefined); return;
-    }
-    if (record.operationId !== undefined && !isOperationId(record.operationId)) {
-      this.receipt(undefined); return;
-    }
-    if (!('revision' in record) || !isNonNegativeCounter(record.revision)) {
-      this.receipt(isOperationId(record.operationId) ? record.operationId : undefined); return;
-    }
-    const requestedOp = typeof record.operationId === 'string' ? record.operationId : undefined;
-    const operationId = requestedOp ?? this.host.createOperationId();
-    let state = this.host.readCoordinatorState();
-    if (state.disposed || state.shuttingDown || state.checkpointOpInFlight || this.host.hasSettlingCheckpointIo() ||
-        !isOperationId(operationId) || this.host.hasSeenOperation(operationId)) {
-      this.receipt(requestedOp); return;
-    }
-    const driver = this.host.getClearDriver();
-    if (!driver || !driver.deleteTurn) { this.receipt(requestedOp); return; }
-    state = this.host.readCoordinatorState();
-    const targetTurnId = (typeof record.turnId === 'string' ? record.turnId : undefined) ??
-      (state.turnState === 'review' ? state.checkpoint?.turnId : undefined);
-    const pendingTarget = targetTurnId !== undefined && state.turnState === 'review' &&
-      state.checkpoint?.turnId === targetTurnId;
-    // Explicit targets are only current reviews. Global accepted cleanup is the no-target form.
-    if (targetTurnId !== undefined && !pendingTarget) { this.receipt(requestedOp); return; }
-    // Pending has no sealed manifest to delete or settle: zero confirmation, marker, delete or prune.
-    if (pendingTarget && state.checkpoint!.recovery === 'pending') { this.receipt(requestedOp); return; }
-    if (pendingTarget && (state.checkpoint!.busy || state.discoveryOpInFlight ||
-        record.revision !== state.checkpoint!.revision || !requestedOp)) {
-      this.receipt(requestedOp); return;
-    }
-    if (targetTurnId === undefined && (record.revision !== 0 || this.host.readReviewQueue().length > 0 ||
-        state.checkpoint || state.discoveryOpInFlight)) {
-      this.receipt(requestedOp); return;
-    }
+    const record = this.parseClearIntent(input);
+    if (!record) return;
+    const operation = this.beginClear(record);
+    if (!operation) return;
+    const { target, token, operationId, requestedOp } = operation;
 
-    const token = this.host.beginCheckpointOperation(operationId);
-    const pendingView = pendingTarget ? state.checkpoint! : undefined;
-    if (pendingView) {
-      const next = { ...pendingView, busy: true };
+    if (target) {
+      const next = { ...target.view, busy: true };
       this.syncReviewView(next);
       this.host.commit({ checkpoint: next });
+      // A subscriber can invalidate the operation synchronously during the busy commit.
+      if (this.releaseStaleClear(operation)) return;
     }
-    if (pendingView && targetTurnId !== undefined &&
-        !this.host.isCheckpointOperationCurrent(token, targetTurnId, pendingView.revision)) {
-      this.host.releaseCheckpointOperation(token); this.receipt(requestedOp); return;
-    }
+
     try {
       let confirmedForce = false;
-      if (pendingView && targetTurnId !== undefined) {
-        const confirmed = await this.host.confirmClear(targetTurnId);
-        if (!this.host.isCheckpointOperationCurrent(token, targetTurnId, pendingView.revision)) {
-          this.host.releaseCheckpointOperation(token); this.receipt(requestedOp); return;
-        }
+      if (target) {
+        const confirmed = await this.host.confirmClear(target.turnId);
+        if (this.releaseStaleClear(operation)) return;
         if (!confirmed) {
           this.host.releaseCheckpointOperation(token);
-          this.host.clearCheckpointBusyState(targetTurnId, pendingView.revision, requestedOp ?? operationId);
+          this.host.clearCheckpointBusyState(target.turnId, target.view.revision, requestedOp ?? operationId);
           return;
         }
         confirmedForce = true;
       }
-      const deleteTurn = driver.deleteTurn;
-      // Delete + prune/clear is one mutating local sequence: one barrier ticket spans all calls.
-      await this.host.trackCheckpointLocalIo(async () => {
-        if (targetTurnId !== undefined) {
-          await deleteTurn(targetTurnId, { force: confirmedForce });
-          try {
-            await driver.pruneUnreferencedBlobs?.();
-          } catch (pruneError) {
-            // The manifest is already gone; never roll back or delete again after a prune failure.
-            // Keep the legacy label distinct from a general clear failure.
-            this.host.logCheckpointFailure('prune after clear', pruneError);
-          }
-        } else if (driver.clearAcceptedTurns) {
-          await driver.clearAcceptedTurns();
-        } else {
-          await driver.pruneUnreferencedBlobs?.();
-        }
-      });
-      this.host.releaseCheckpointOperation(token);
-      // Legacy post-sequence guard: only disposed/generation/opToken. It deliberately does not
-      // recheck shutdown, in-flight ownership, turn state, review instance or revision.
-      if (!this.host.isCheckpointOperationTokenCurrent(token)) { this.receipt(requestedOp); return; }
-      if (pendingView && targetTurnId !== undefined) {
-        this.advanceReviewQueue({ operationId });
-      } else if (this.host.readCoordinatorState().checkpoint) {
-        const current = this.host.readCoordinatorState().checkpoint!;
-        const next = { ...current, busy: false };
-        this.syncReviewView(next);
-        this.host.commit({ checkpoint: next }, { operationId });
-      } else {
-        this.receipt(requestedOp);
-        this.host.maybeAutoCreate();
-      }
+      await this.runClearIo(operation, confirmedForce);
+      this.finishClear(operation);
     } catch (error) {
-      this.host.logCheckpointFailure('clear', error);
-      this.host.releaseCheckpointOperation(token);
-      const current = this.host.readCoordinatorState().checkpoint;
-      if (this.host.canCommitCheckpointFailure(token, current?.turnId ?? targetTurnId ?? '', false)) {
-        const live = this.host.readCoordinatorState().checkpoint!;
-        const failedPendingTarget = pendingTarget && live.turnId === targetTurnId;
-        const next = {
-          ...live, busy: false,
-          revision: failedPendingTarget ? live.revision + 1 : live.revision,
-          ...(failedPendingTarget ? { error: redactedErrorSummary(error) } : {}),
-        };
-        this.syncReviewView(next);
-        this.host.commit({ checkpoint: next }, { operationId });
+      this.failClear(operation, error);
+    }
+  }
+
+  /** Validate before allocating an ID. Unknown keys or a wrong type suppress the ID echo. */
+  private parseClearIntent(input: unknown): Record<string, unknown> | undefined {
+    const record: Record<string, unknown> = isPlainRecord(input) ? input : {};
+    if (!onlyAllowedKeys(record, ['type', 'turnId', 'operationId', 'revision'])) {
+      this.host.receipt(); return undefined;
+    }
+    if (record.type !== undefined && record.type !== 'checkpoint/clear') { this.host.receipt(); return undefined; }
+    if (record.turnId !== undefined && !isCheckpointTurnId(record.turnId)) {
+      this.receipt(isOperationId(record.operationId) ? record.operationId : undefined); return undefined;
+    }
+    if (record.operationId !== undefined && !isOperationId(record.operationId)) {
+      this.receipt(undefined); return undefined;
+    }
+    if (!('revision' in record) || !isNonNegativeCounter(record.revision)) {
+      this.receipt(isOperationId(record.operationId) ? record.operationId : undefined); return undefined;
+    }
+    return record;
+  }
+
+  private availableClearDriver(operationId: string): CheckpointClearDriverView | undefined {
+    const state = this.host.readCoordinatorState();
+    if (state.disposed || state.shuttingDown || state.checkpointOpInFlight || this.host.hasSettlingCheckpointIo() ||
+        !isOperationId(operationId) || this.host.hasSeenOperation(operationId)) {
+      return undefined;
+    }
+    const driver = this.host.getClearDriver();
+    return driver?.deleteTurn ? driver : undefined;
+  }
+
+  private canClearTarget(
+    state: CheckpointCoordinatorState, record: Record<string, unknown>,
+    targetTurnId: string | undefined, requestedOp: string | undefined,
+  ): boolean {
+    if (targetTurnId === undefined) {
+      return record.revision === 0 && this.host.readReviewQueue().length === 0 &&
+        !state.checkpoint && !state.discoveryOpInFlight;
+    }
+    // Pending recovery has no sealed manifest to delete. A review requires its own request ID.
+    return state.turnState === 'review' && state.checkpoint?.turnId === targetTurnId &&
+      state.checkpoint.recovery !== 'pending' && !state.checkpoint.busy && !state.discoveryOpInFlight &&
+      record.revision === state.checkpoint.revision && !!requestedOp;
+  }
+
+  private beginClear(record: Record<string, unknown>): ClearOperation | undefined {
+    const requestedOp = typeof record.operationId === 'string' ? record.operationId : undefined;
+    const operationId = requestedOp ?? this.host.createOperationId();
+    const driver = this.availableClearDriver(operationId);
+    if (!driver) { this.receipt(requestedOp); return undefined; }
+
+    const state = this.host.readCoordinatorState();
+    const targetTurnId = (typeof record.turnId === 'string' ? record.turnId : undefined) ??
+      (state.turnState === 'review' ? state.checkpoint?.turnId : undefined);
+    if (!this.canClearTarget(state, record, targetTurnId, requestedOp)) {
+      this.receipt(requestedOp); return undefined;
+    }
+
+    const token = this.host.beginCheckpointOperation(operationId);
+    const target = targetTurnId === undefined ? undefined : { turnId: targetTurnId, view: state.checkpoint! };
+    return { token, operationId, requestedOp, driver, target };
+  }
+
+  private releaseStaleClear({ target, token, requestedOp }: ClearOperation): boolean {
+    if (!target || this.host.isCheckpointOperationCurrent(token, target.turnId, target.view.revision)) return false;
+    this.host.releaseCheckpointOperation(token);
+    this.receipt(requestedOp);
+    return true;
+  }
+
+  private runClearIo({ driver, target }: ClearOperation, confirmedForce: boolean): Promise<void> {
+    // availableClearDriver requires deleteTurn even for global cleanup.
+    const deleteTurn = driver.deleteTurn!;
+    // Delete + prune/clear is one mutating local sequence: one barrier ticket spans all calls.
+    return this.host.trackCheckpointLocalIo(async () => {
+      if (target) {
+        await deleteTurn(target.turnId, { force: confirmedForce });
+        try {
+          await driver.pruneUnreferencedBlobs?.();
+        } catch (pruneError) {
+          // The manifest is already gone; never roll back or delete again after a prune failure.
+          // Keep the legacy label distinct from a general clear failure.
+          this.host.logCheckpointFailure('prune after clear', pruneError);
+        }
+      } else if (driver.clearAcceptedTurns) {
+        await driver.clearAcceptedTurns();
       } else {
-        this.receipt(requestedOp);
+        await driver.pruneUnreferencedBlobs?.();
       }
+    });
+  }
+
+  private finishClear({ token, requestedOp, operationId, target }: ClearOperation): void {
+    this.host.releaseCheckpointOperation(token);
+    // Legacy post-sequence guard: only disposed/generation/opToken. It deliberately does not
+    // recheck shutdown, in-flight ownership, turn state, review instance or revision.
+    if (!this.host.isCheckpointOperationTokenCurrent(token)) { this.receipt(requestedOp); return; }
+    if (target) {
+      this.advanceReviewQueue({ operationId });
+    } else if (this.host.readCoordinatorState().checkpoint) {
+      const current = this.host.readCoordinatorState().checkpoint!;
+      const next = { ...current, busy: false };
+      this.syncReviewView(next);
+      this.host.commit({ checkpoint: next }, { operationId });
+    } else {
+      this.receipt(requestedOp);
+      this.host.maybeAutoCreate();
+    }
+  }
+
+  private failClear({ token, requestedOp, operationId, target }: ClearOperation, error: unknown): void {
+    this.host.logCheckpointFailure('clear', error);
+    this.host.releaseCheckpointOperation(token);
+    const current = this.host.readCoordinatorState().checkpoint;
+    if (this.host.canCommitCheckpointFailure(token, current?.turnId ?? target?.turnId ?? '', false)) {
+      const live = this.host.readCoordinatorState().checkpoint!;
+      const failedPendingTarget = target !== undefined && live.turnId === target.turnId;
+      const next = {
+        ...live, busy: false,
+        revision: failedPendingTarget ? live.revision + 1 : live.revision,
+        ...(failedPendingTarget ? { error: redactedErrorSummary(error) } : {}),
+      };
+      this.syncReviewView(next);
+      this.host.commit({ checkpoint: next }, { operationId });
+    } else {
+      this.receipt(requestedOp);
     }
   }
 
