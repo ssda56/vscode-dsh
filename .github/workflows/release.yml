@@ -35,7 +35,7 @@ jobs:
       sha_name: ${{ steps.meta.outputs.sha_name }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Resolve and validate version
         id: meta
