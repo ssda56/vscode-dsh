@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { memo, useMemo, type ReactNode } from 'react';
 import type { ApprovalRequestState, SessionItem, SessionState } from '../../shared/messages';
 import type { Labels } from '../i18n';
 import { approvalStatusText } from '../approvals';
@@ -112,30 +112,33 @@ function itemEvents(state: SessionState, t: Labels, openLocation: TimelineProps[
   return events;
 }
 
-export function Timeline({ state, t, openLocation }: TimelineProps) {
-  const events: TimelineEvent[] = [];
-  let order = 0;
-  if (state.turnStartedAt && (state.activeTurnId || state.turnFinishedAt)) {
-    events.push({ key: 'turn-start-' + state.turnStartedAt, kind: 'start', label: t.timelineTurnStart,
-      at: state.turnStartedAt, order: order++ });
-  }
-  events.push(...itemEvents(state, t, openLocation, order));
-  order += state.items.length + (state.approvals?.length ?? 0) + 1;
-  if (state.turnFinishedAt) {
-    const label = state.turnState === 'review' ? t.timelineReview
-      : state.turnState === 'interrupted' ? t.timelineInterrupted
-        : state.error ? t.failed : t.timelineEnded;
-    const started = isoMs(state.turnStartedAt);
-    const ended = isoMs(state.turnFinishedAt);
-    events.push({ key: 'turn-end-' + state.turnFinishedAt, kind: 'end', label, at: state.turnFinishedAt,
-      order, durationMs: started !== undefined && ended !== undefined ? ended - started : undefined });
-  }
+export const Timeline = memo(function Timeline({ state, t, openLocation }: TimelineProps) {
+  const events = useMemo(() => {
+    const list: TimelineEvent[] = [];
+    let order = 0;
+    if (state.turnStartedAt && (state.activeTurnId || state.turnFinishedAt)) {
+      list.push({ key: 'turn-start-' + state.turnStartedAt, kind: 'start', label: t.timelineTurnStart,
+        at: state.turnStartedAt, order: order++ });
+    }
+    list.push(...itemEvents(state, t, openLocation, order));
+    order += state.items.length + (state.approvals?.length ?? 0) + 1;
+    if (state.turnFinishedAt) {
+      const label = state.turnState === 'review' ? t.timelineReview
+        : state.turnState === 'interrupted' ? t.timelineInterrupted
+          : state.error ? t.failed : t.timelineEnded;
+      const started = isoMs(state.turnStartedAt);
+      const ended = isoMs(state.turnFinishedAt);
+      list.push({ key: 'turn-end-' + state.turnFinishedAt, kind: 'end', label, at: state.turnFinishedAt,
+        order, durationMs: started !== undefined && ended !== undefined ? ended - started : undefined });
+    }
+    list.sort((left, right) => {
+      const a = isoMs(left.at);
+      const b = isoMs(right.at);
+      return a !== undefined && b !== undefined && a !== b ? a - b : left.order - right.order;
+    });
+    return list;
+  }, [state.items, state.approvals, state.turnStartedAt, state.turnFinishedAt, state.activeTurnId, state.turnState, state.error, t, openLocation]);
   if (events.length === 0) return <div className="dsh-welcome"><p>{t.noTrace}</p></div>;
-  events.sort((left, right) => {
-    const a = isoMs(left.at);
-    const b = isoMs(right.at);
-    return a !== undefined && b !== undefined && a !== b ? a - b : left.order - right.order;
-  });
   return (
     <div className="dsh-timeline" role="list" aria-label={t.timelineTitle}>
       {events.map(event => {
@@ -171,4 +174,4 @@ export function Timeline({ state, t, openLocation }: TimelineProps) {
       )}
     </div>
   );
-}
+});

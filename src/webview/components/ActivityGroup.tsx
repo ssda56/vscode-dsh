@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import type { SessionItem } from '../../shared/messages';
 import type { Labels } from '../i18n';
 import { ChatMessage } from './ChatMessage';
@@ -27,29 +28,31 @@ export function groupChatItems(items: readonly SessionItem[]): ChatDisplayEntry[
   return entries;
 }
 
-function activityStatus(items: readonly ActivityItem[], t: Labels): string | undefined {
+function activityState(items: readonly ActivityItem[], t: Labels): { label?: string; state?: 'failed' | 'in_progress' | 'completed' } {
   const tools = items.flatMap(item => item.type === 'tool' ? [item.tool] : []);
-  if (tools.some(tool => tool.status === 'failed')) return t.failed;
-  if (tools.some(tool => tool.status === 'pending' || tool.status === 'in_progress')) return t.activityLive;
-  if (tools.length && tools.every(tool => tool.status === 'completed')) return t.activityDone;
-  return undefined;
+  if (tools.some(tool => tool.status === 'failed')) return { label: t.failed, state: 'failed' };
+  if (tools.some(tool => tool.status === 'pending' || tool.status === 'in_progress')) return { label: t.activityLive, state: 'in_progress' };
+  if (tools.length && tools.every(tool => tool.status === 'completed')) return { label: t.activityDone, state: 'completed' };
+  return {};
 }
 
-export function ChatActivityGroup({ items, t, openLocation }: {
+export const ChatActivityGroup = memo(function ChatActivityGroup({ items, t, openLocation }: {
   items: readonly ActivityItem[];
   t: Labels;
   openLocation: (itemId: string, index: number) => void;
 }) {
-  const status = activityStatus(items, t);
-  return <details className="dsh-activity-group" data-count={items.length}>
-    <summary className="dsh-activity-summary">
-      <span>{t.activityDetails}</span>
-      <span className="dsh-activity-count">{items.length} {t.activitySteps}</span>
-      {status && <span className="dsh-activity-status">{status}</span>}
-    </summary>
-    <div className="dsh-activity-items">
-      {items.map(item => <ChatMessage key={item.id} item={item} t={t}
-        openLocation={index => openLocation(item.id, index)} />)}
-    </div>
-  </details>;
-}
+  const { label: status, state } = activityState(items, t);
+  return (
+    <details className="dsh-activity-group" data-count={items.length}>
+      <summary className="dsh-activity-summary" data-state={state}>
+        <span className="dsh-activity-dot" data-state={state} aria-hidden="true" />
+        <span className="dsh-activity-title">{t.activityDetails}</span>
+        <span className="dsh-activity-count">{items.length} {t.activitySteps}</span>
+        {status && <span className="dsh-activity-status" data-state={state}>{status}</span>}
+      </summary>
+      <div className="dsh-activity-items">
+        {items.map(item => <ChatMessage key={item.id} item={item} t={t} openLocation={openLocation} />)}
+      </div>
+    </details>
+  );
+});

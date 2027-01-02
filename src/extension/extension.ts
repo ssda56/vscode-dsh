@@ -14,6 +14,7 @@ import { createVscodeTerminalContextCollector } from './context/vscodeTerminalCo
 import { HistoryStore } from './history/historyStore.js';
 import type { SessionHistoryPort } from './history/ports.js';
 import { hostLabels } from './locale.js';
+import { clearLocateDshCache, prewarmLocateDsh } from './runtime/dshLocator.js';
 import { DshRuntime } from './runtime/dshRuntime.js';
 import { checkWorkspace, type Workspace } from './runtime/workspace.js';
 import {
@@ -360,6 +361,9 @@ export function activate(context: vscode.ExtensionContext): DshExtensionTestApi 
     const nodePath = config.inspect<string>('nodePath')?.globalValue ?? '';
     const patchPath = config.inspect<string>('acpPatchPath')?.globalValue ?? '';
     const timeout = config.get<number>('initTimeoutMs', 45_000);
+    if (restart) clearLocateDshCache();
+    // Overlap read-only CLI/Node path probing with checkpoint discovery; runtime still starts only after discovery passes.
+    prewarmLocateDsh(scope.root, configuredPath, { nodePath, patchPath });
     const discovery = await runStartupCheckpointDiscovery({
       session,
       root: scope.root,
@@ -703,6 +707,8 @@ export function activate(context: vscode.ExtensionContext): DshExtensionTestApi 
     vscode.workspace.onDidGrantWorkspaceTrust(reset),
     vscode.workspace.onDidChangeConfiguration(event => {
       if (event.affectsConfiguration('dsh.language')) session.setLocale(resolveLocale());
+      if (event.affectsConfiguration('dsh.executablePath') || event.affectsConfiguration('dsh.nodePath') ||
+          event.affectsConfiguration('dsh.acpPatchPath')) clearLocateDshCache();
       if (opened && event.affectsConfiguration('dsh.executablePath')) void boot(true);
       if (event.affectsConfiguration('dsh.terminalContext.enabled')) applyTerminalCapture(true);
     }),
@@ -722,6 +728,15 @@ export function activate(context: vscode.ExtensionContext): DshExtensionTestApi 
     }),
   );
   applyTerminalCapture();
+  // Kick off read-only CLI/Node path lookup during activation so locateDsh is warm before webview/ready arrives.
+  const initialScope = workspace();
+  if ('root' in initialScope) {
+    const initialConfig = vscode.workspace.getConfiguration('dsh');
+    prewarmLocateDsh(initialScope.root, initialConfig.inspect<string>('executablePath')?.globalValue ?? '', {
+      nodePath: initialConfig.inspect<string>('nodePath')?.globalValue ?? '',
+      patchPath: initialConfig.inspect<string>('acpPatchPath')?.globalValue ?? '',
+    });
+  }
   // Never expose host snapshots or any test handle in production or outside the integration runner.
   if (!shouldExposeDshTestApi({
     productionMode: context.extensionMode === vscode.ExtensionMode.Production,

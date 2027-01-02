@@ -11,6 +11,7 @@ const options = {
   format: 'cjs',
   platform: 'node',
   target: 'node20',
+  minify: !isWatch,
   sourcemap: true,
   logLevel: 'info',
 };

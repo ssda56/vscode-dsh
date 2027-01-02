@@ -44,9 +44,15 @@ export function ChatWelcome({ t, start }: { t: Labels; start?: (draft: string) =
     {start && <>
       <p>{t.welcomeIntro}</p>
       <div className="dsh-starters">
-        {([[t.exploreProject, t.exploreDraft], [t.reviewProject, t.reviewDraft], [t.debugProject, t.debugDraft]] as const).map(
-          ([name, draft]) => <button type="button" key={name} title={draft} onClick={() => start(draft)}>
-            {name}<Icon name="arrow" />
+        {([
+          [t.exploreProject, t.exploreDraft, 'search'],
+          [t.reviewProject, t.reviewDraft, 'files'],
+          [t.debugProject, t.debugDraft, 'shield'],
+        ] as const).map(
+          ([name, draft, iconName]) => <button type="button" key={name} title={draft} onClick={() => start(draft)}>
+            <span className="dsh-starter-icon"><Icon name={iconName} /></span>
+            <span className="dsh-starter-label">{name}</span>
+            <span className="dsh-starter-arrow"><Icon name="arrow" /></span>
           </button>,
         )}
       </div>

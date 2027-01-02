@@ -402,21 +402,28 @@ export class CheckpointService implements CheckpointTurnDriver {
     const workspaceRoot = await this.canonicalWorkspaceSelector(options);
     const ids = await store.listTurnIds();
     const out: CheckpointRecoveryCandidate[] = [];
-    for (const turnId of ids) {
-      let loaded: LoadedTurn;
-      try {
-        loaded = await store.loadTurn(turnId);
-      } catch (error) {
-        // Uncommitted orphan directory without a sealed baseline has no review state to recover.
-        if (error instanceof CheckpointError && error.code === 'BASELINE_NOT_FOUND') continue;
-        throw error;
+    const concurrency = 8;
+    for (let offset = 0; offset < ids.length; offset += concurrency) {
+      const batch = ids.slice(offset, offset + concurrency);
+      const results = await Promise.all(batch.map(async turnId => {
+        let loaded: LoadedTurn;
+        try {
+          loaded = await store.loadTurn(turnId);
+        } catch (error) {
+          // Uncommitted orphan directory without a sealed baseline has no review state to recover.
+          if (error instanceof CheckpointError && error.code === 'BASELINE_NOT_FOUND') return null;
+          throw error;
+        }
+        if (!isSamePath(loaded.baseline.rootPath, workspaceRoot)) return null;
+        // Strict read: malformed/unsafe markers fail closed, and legacy turns stay visible.
+        const promptState = store.readPromptState(turnId);
+        if (await this.readAcceptedMarker(turnId, loaded.baseline)) return null;
+        if (loaded.reconcile === null && promptState === 'UNSENT') return null;
+        return this.toRecoveryCandidate(turnId, loaded, false, promptState);
+      }));
+      for (const candidate of results) {
+        if (candidate) out.push(candidate);
       }
-      if (!isSamePath(loaded.baseline.rootPath, workspaceRoot)) continue;
-      // Strict read: malformed/unsafe markers fail closed, and legacy turns stay visible.
-      const promptState = store.readPromptState(turnId);
-      if (await this.readAcceptedMarker(turnId, loaded.baseline)) continue;
-      if (loaded.reconcile === null && promptState === 'UNSENT') continue;
-      out.push(this.toRecoveryCandidate(turnId, loaded, false, promptState));
     }
     return out;
   }

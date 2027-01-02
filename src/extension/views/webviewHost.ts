@@ -51,6 +51,62 @@ export function buildWebviewHtml(webview: vscode.Webview, extensionUri: vscode.U
 </html>`;
 }
 
+const MAX_PENDING_RECEIPTS = 64;
+
+interface HiddenViewBuffer {
+  receipts: ExtToWebviewMessage[];
+  latest?: ExtToWebviewMessage;
+}
+
+function createHiddenViewBuffer(): HiddenViewBuffer {
+  return { receipts: [] };
+}
+
+function resetHiddenViewBuffer(buffer: HiddenViewBuffer): void {
+  buffer.receipts = [];
+  buffer.latest = undefined;
+}
+
+function hasReceipt(message: ExtToWebviewMessage): boolean {
+  return message.type !== 'state/snapshot' || message.editId !== undefined || message.operationId !== undefined;
+}
+
+function sameReceiptKey(a: ExtToWebviewMessage, b: ExtToWebviewMessage): boolean {
+  return a.type === 'state/snapshot' && b.type === 'state/snapshot' &&
+    a.editId === b.editId && a.operationId === b.operationId;
+}
+
+function enqueueHiddenMessage(
+  buffer: HiddenViewBuffer,
+  message: ExtToWebviewMessage,
+  postNow: (out: ExtToWebviewMessage) => void,
+): void {
+  if (hasReceipt(message)) {
+    const existingIndex = buffer.receipts.findIndex(item => sameReceiptKey(item, message));
+    if (existingIndex >= 0) buffer.receipts.splice(existingIndex, 1);
+    while (buffer.receipts.length >= MAX_PENDING_RECEIPTS) {
+      const oldest = buffer.receipts.shift()!;
+      postNow(oldest);
+    }
+    buffer.receipts.push(message);
+  }
+  buffer.latest = message;
+}
+
+function flushHiddenMessages(buffer: HiddenViewBuffer, postNow: (out: ExtToWebviewMessage) => void): void {
+  const { receipts, latest } = buffer;
+  buffer.receipts = [];
+  buffer.latest = undefined;
+  let lastPosted: ExtToWebviewMessage | undefined;
+  for (const message of receipts) {
+    postNow(message);
+    lastPosted = message;
+  }
+  if (latest !== undefined && latest !== lastPosted) {
+    postNow(latest);
+  }
+}
+
 /**
  * Manages both the Activity Bar Sidebar WebviewView and optional Editor Tab WebviewPanel,
  * broadcasting Extension -> Webview updates to all live views.
@@ -61,10 +117,12 @@ export class DshViewHost implements vscode.WebviewViewProvider {
   private sidebarView: vscode.WebviewView | null = null;
   private sidebarVisible = false;
   private sidebarVisibilityDisposable?: vscode.Disposable;
+  private readonly sidebarHidden = createHiddenViewBuffer();
   private editorPanel: vscode.WebviewPanel | null = null;
   private opening?: Promise<void>;
   private editorVisible = false;
   private editorViewStateDisposable?: vscode.Disposable;
+  private readonly editorHidden = createHiddenViewBuffer();
   private viewCountListener?: (count: number) => void;
   private sidebarActivatedListener?: () => void;
   private lastReportedCount = 0;
@@ -109,6 +167,7 @@ export class DshViewHost implements vscode.WebviewViewProvider {
     if (this.disposed) return;
     this.sidebarView = webviewView;
     this.sidebarVisible = webviewView.visible !== false;
+    resetHiddenViewBuffer(this.sidebarHidden);
     this.notifyViewCount();
     webviewView.webview.options = {
       enableScripts: true,
@@ -127,7 +186,10 @@ export class DshViewHost implements vscode.WebviewViewProvider {
           if (visible === this.sidebarVisible) return;
           this.sidebarVisible = visible;
           this.notifyViewCount();
-          if (visible) this.notifySidebarActivated();
+          if (visible) {
+            flushHiddenMessages(this.sidebarHidden, out => void webviewView.webview.postMessage(out));
+            this.notifySidebarActivated();
+          }
         })
       : undefined;
     this.sidebarVisibilityDisposable = visibilityDisposable;
@@ -141,6 +203,7 @@ export class DshViewHost implements vscode.WebviewViewProvider {
         }
         this.sidebarView = null;
         this.sidebarVisible = false;
+        resetHiddenViewBuffer(this.sidebarHidden);
         this.notifyViewCount();
       }
     });
@@ -187,6 +250,7 @@ export class DshViewHost implements vscode.WebviewViewProvider {
     );
     this.editorPanel = panel;
     this.editorVisible = panel.visible !== false;
+    resetHiddenViewBuffer(this.editorHidden);
     this.notifyViewCount();
     panel.webview.onDidReceiveMessage((msg: unknown) => {
       void this.onMessage(msg, (out) => void panel.webview.postMessage(out));
@@ -199,6 +263,9 @@ export class DshViewHost implements vscode.WebviewViewProvider {
           if (visible === this.editorVisible) return;
           this.editorVisible = visible;
           this.notifyViewCount();
+          if (visible) {
+            flushHiddenMessages(this.editorHidden, out => void panel.webview.postMessage(out));
+          }
         })
       : undefined;
     this.editorViewStateDisposable = viewStateDisposable;
@@ -212,6 +279,7 @@ export class DshViewHost implements vscode.WebviewViewProvider {
       if (this.editorPanel === panel) {
         this.editorPanel = null;
         this.editorVisible = false;
+        resetHiddenViewBuffer(this.editorHidden);
         this.notifyViewCount();
       }
     });
@@ -229,12 +297,22 @@ export class DshViewHost implements vscode.WebviewViewProvider {
     this.editorVisible = false;
     this.sidebarView = null;
     this.sidebarVisible = false;
+    resetHiddenViewBuffer(this.sidebarHidden);
+    resetHiddenViewBuffer(this.editorHidden);
     try { panel?.dispose(); } catch { /* already disposed */ }
     this.notifyViewCount();
   }
 
   broadcast(message: ExtToWebviewMessage): void {
-    void this.sidebarView?.webview.postMessage(message);
-    void this.editorPanel?.webview.postMessage(message);
+    const sidebar = this.sidebarView;
+    if (sidebar) {
+      if (this.sidebarVisible) void sidebar.webview.postMessage(message);
+      else enqueueHiddenMessage(this.sidebarHidden, message, out => void sidebar.webview.postMessage(out));
+    }
+    const editor = this.editorPanel;
+    if (editor) {
+      if (this.editorVisible) void editor.webview.postMessage(message);
+      else enqueueHiddenMessage(this.editorHidden, message, out => void editor.webview.postMessage(out));
+    }
   }
 }
