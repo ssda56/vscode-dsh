@@ -102,7 +102,7 @@ jobs:
           "SHA_PATH=$shaPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Upload release bundle artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-bundle
           path: |
